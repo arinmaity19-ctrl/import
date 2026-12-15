@@ -1,0 +1,17 @@
+{
+  "$schema": "https://codesandbox.io/schemas/tasks.json",
+  "setupTasks": [
+    "npm install --no-audit --no-fund",
+    "node scripts/codesandbox-env.mjs"
+  ],
+  "tasks": {
+    "start": {
+      "name": "Dropzone Lite",
+      "command": "node --env-file=.env server.js",
+      "runAtStart": true,
+      "preview": {
+        "port": 3000
+      }
+    }
+  }
+}
