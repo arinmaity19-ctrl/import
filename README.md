@@ -171,6 +171,35 @@ The APK source lives in `android/` and is built automatically by
 The logo is stored at `public/logo.png` for the website and as Android launcher icons under
 `android/app/src/main/res/mipmap-*/ic_launcher.png`.
 
+## Windows EXE
+
+The Windows app is a small WebView wrapper that opens the same URL:
+
+```text
+https://3001-agrhiwyhp6xjngan63qibk745m.instabox.tech/
+```
+
+Get the built EXE:
+
+1. Open <https://github.com/arinmaity19-ctrl/dropzone-lite/releases/tag/exe-latest>.
+2. Download `DropzoneLite.exe`.
+3. Run the file.
+4. If Windows warns about an unknown publisher, choose **More info**, then **Run anyway**.
+
+The app uses WebView2, which is included with Windows 11 and recent Windows 10 updates.
+If WebView2 is missing, the app opens the site in your default browser instead.
+
+To change the address inside the EXE:
+
+1. Edit `desktop/Program.cs`.
+2. Change `SiteUrl`.
+3. Commit and push the change.
+4. Run the **Build Dropzone Lite EXE** workflow in the **Actions** tab.
+5. Download the new EXE from the `exe-latest` release again.
+
+The EXE source lives in `desktop/` and is built automatically by
+`.github/workflows/build-exe.yml`. It is not part of the website zip or the `import` repo.
+
 ## Deploy
 
 GitHub **Pages** cannot host this app: it only serves static files, and Dropzone Lite needs a
@@ -288,11 +317,12 @@ src/zip.js             tiny dependency-free streaming zip writer
 public/                static frontend (HTML/CSS/JS, no build step)
 test/app.test.js       node:test integration tests (16)
 android/               Android WebView app that opens the site as an APK
+desktop/               Windows WebView app that opens the site as an EXE
 render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
 .devcontainer/         Codespaces config (Node 22, port 3000 public)
-.github/workflows/     CI, public demo tunnel and APK build
+.github/workflows/     CI, public demo tunnel, APK build and EXE build
 ```
 
 ## Security notes
