@@ -1,7 +1,0 @@
-cd $env:TEMP
-git clone https://github.com/arinmaity19-ctrl/import.git import-upload
-cd import-upload
-# copy your project files here (excluding .env, data, node_modules), then:
-git add -A
-git commit -m "Add Dropzone Lite site files"
-git push origin main
