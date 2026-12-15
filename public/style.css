@@ -88,6 +88,14 @@ body {
   color: #04121a;
   font-size: 1.1rem;
   font-weight: 900;
+  overflow: hidden;
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
 }
 
 .user-bar {

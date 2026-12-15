@@ -141,6 +141,36 @@ If people open the site through a custom address such as a Cloudflare domain, pu
 (the `https://…` part) in **Public site URL** under **Global settings** and click **Save settings**.
 New share links will then use that address.
 
+## Android APK
+
+The Android app is a small WebView wrapper that opens:
+
+```text
+https://3001-agrhiwyhp6xjngan63qibk745m.instabox.tech/
+```
+
+Get the built APK:
+
+1. Open <https://github.com/arinmaity19-ctrl/dropzone-lite/releases/tag/apk-latest>.
+2. Download `app-debug.apk`.
+3. On the Android phone, open the downloaded file.
+4. If asked, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
+5. Open **Dropzone Lite** from the app drawer.
+
+To change the address inside the APK:
+
+1. Edit `android/app/src/main/res/values/strings.xml`.
+2. Change the `site_url` value.
+3. Commit and push the change.
+4. Run the **Build Dropzone Lite APK** workflow in the **Actions** tab.
+5. Download the new APK from the `apk-latest` release again.
+
+The APK source lives in `android/` and is built automatically by
+`.github/workflows/build-apk.yml`. It is not part of the website zip or the `import` repo.
+
+The logo is stored at `public/logo.png` for the website and as Android launcher icons under
+`android/app/src/main/res/mipmap-*/ic_launcher.png`.
+
 ## Deploy
 
 GitHub **Pages** cannot host this app: it only serves static files, and Dropzone Lite needs a
@@ -257,11 +287,12 @@ src/store.js           JSON persistence for users/files/folders/shares
 src/zip.js             tiny dependency-free streaming zip writer
 public/                static frontend (HTML/CSS/JS, no build step)
 test/app.test.js       node:test integration tests (16)
+android/               Android WebView app that opens the site as an APK
 render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
 .devcontainer/         Codespaces config (Node 22, port 3000 public)
-.github/workflows/     CI (Node 20 & 22) + manual public demo tunnel
+.github/workflows/     CI, public demo tunnel and APK build
 ```
 
 ## Security notes
