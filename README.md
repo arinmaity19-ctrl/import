@@ -200,6 +200,46 @@ To change the address inside the EXE:
 The EXE source lives in `desktop/` and is built automatically by
 `.github/workflows/build-exe.yml`. It is not part of the website zip or the `import` repo.
 
+## iOS IPA
+
+The iOS app is a SwiftUI WebView wrapper that opens:
+
+```text
+https://3001-agrhiwyhp6xjngan63qibk745m.instabox.tech/
+```
+
+Get the built IPA:
+
+1. Open <https://github.com/arinmaity19-ctrl/dropzone-lite/releases/tag/ipa-latest>.
+2. Download `DropzoneLite.ipa`.
+
+Install on iPhone (requires re-signing — see below):
+
+- **AltStore** — no Apple Developer account, refresh every 7 days
+- **Sideloadly** — Windows/macOS/Linux
+- **Xcode** — macOS only, install via **Devices & Simulators**
+- **Apple Configurator 2** — macOS only
+
+⚠️ **Important:** The GitHub Actions build runs **without an Apple Developer account**, so the IPA is **unsigned**. You must sign it yourself before it will run on a real device:
+
+```bash
+# Example using fastlane (macOS only)
+fastlane sigh --adhoc --output ./DropzoneLite.ipa
+```
+
+Or use **AltStore** / **Sideloadly** which handle re-signing automatically.
+
+To change the address inside the IPA:
+
+1. Edit `ios/DropzoneLite/ContentView.swift`.
+2. Change the `siteURL` constant.
+3. Commit and push the change.
+4. Run the **Build Dropzone Lite IPA** workflow in the **Actions** tab.
+5. Download the new IPA from the `ipa-latest` release again.
+
+The IPA source lives in `ios/` and is built automatically by
+`.github/workflows/build-ipa.yml`. It is not part of the website zip or the `import` repo.
+
 ## Deploy
 
 GitHub **Pages** cannot host this app: it only serves static files, and Dropzone Lite needs a
@@ -318,11 +358,12 @@ public/                static frontend (HTML/CSS/JS, no build step)
 test/app.test.js       node:test integration tests (16)
 android/               Android WebView app that opens the site as an APK
 desktop/               Windows WebView app that opens the site as an EXE
+ios/                   iOS WebView app that opens the site as an IPA
 render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
 .devcontainer/         Codespaces config (Node 22, port 3000 public)
-.github/workflows/     CI, public demo tunnel, APK build and EXE build
+.github/workflows/     CI, public demo tunnel, APK build, EXE build and IPA build
 ```
 
 ## Security notes
