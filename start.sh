@@ -17,9 +17,10 @@ if [ ! -f .env ]; then
   node -e "const fs=require('fs'),c=require('crypto');fs.writeFileSync('.env','PORT=3000\nSESSION_SECRET='+c.randomBytes(32).toString('hex')+'\nDATA_DIR=./data\nMAX_FILE_MB=1024\nQUOTA_MB=500\nADMIN_USERNAME=admin\n')"
 fi
 
+PORT_VALUE="${PORT:-3000}"
 echo
-echo "Starting Dropzone Lite on port 3000..."
-echo "To share it: open the Ports tab, right-click port 3000,"
+echo "Starting Dropzone Lite on port ${PORT_VALUE}..."
+echo "To share it: open the Ports tab, right-click port ${PORT_VALUE},"
 echo "choose Port Visibility -> Public, then copy the forwarded URL."
 echo "Press Ctrl+C to stop."
 echo
