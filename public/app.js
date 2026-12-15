@@ -14,6 +14,7 @@ const state = {
   selected: new Set(),
   shareTarget: null,
   uploading: false,
+  uploadQueue: [],
   admin: { users: [], defaults: { quotaMb: 500, maxFileMb: 1024 } },
 };
 
@@ -27,13 +28,14 @@ const OFFLINE_MESSAGE =
     : 'Cannot reach the server. Make sure it is running (npm start) and that you opened http://localhost:3000.';
 
 async function api(path, { method = 'GET', body } = {}) {
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   let res;
   try {
     res = await fetch(path, {
       method,
       credentials: 'same-origin',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
     });
   } catch {
     throw new Error(OFFLINE_MESSAGE);
@@ -113,6 +115,14 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function escapeAttr(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 // --- auth UI ---------------------------------------------------------------
@@ -569,12 +579,20 @@ function bulkZip() {
 
 function pickFiles(fileList) {
   const files = Array.from(fileList || []);
-  if (files.length > 0) uploadBatch(files);
+  if (files.length === 0) return;
+
+  if (state.uploading) {
+    state.uploadQueue.push(...files);
+    showError($('#uploadError'), '');
+    return;
+  }
+
+  uploadBatch(files);
 }
 
 async function uploadBatch(files) {
   if (state.uploading) {
-    showError($('#uploadError'), 'An upload is already running. Wait for it to finish.');
+    state.uploadQueue.push(...files);
     return;
   }
 
@@ -589,14 +607,21 @@ async function uploadBatch(files) {
   bar.style.width = '0%';
   zone.setAttribute('aria-busy', 'true');
 
+  const failures = [];
   let done = 0;
+  let index = 0;
+
   try {
-    for (const file of files) {
-      text.textContent = `Uploading ${done + 1} of ${files.length} — ${file.name}… 0%`;
+    while (index < files.length) {
+      const file = files[index];
+      const position = index + 1;
+      bar.style.width = '0%';
+      text.textContent = `Uploading ${position} of ${files.length} — ${file.name}… 0%`;
+
       try {
         await uploadOne(file, (pct) => {
           bar.style.width = `${pct}%`;
-          text.textContent = `Uploading ${done + 1} of ${files.length} — ${file.name}… ${pct}%`;
+          text.textContent = `Uploading ${position} of ${files.length} — ${file.name}… ${pct}%`;
         });
         done += 1;
       } catch (err) {
@@ -604,17 +629,31 @@ async function uploadBatch(files) {
           setUser(null);
           return;
         }
-        showError($('#uploadError'), err.message);
+        failures.push(`${file.name}: ${err.message}`);
+        showError($('#uploadError'), failures.join(' · '));
       }
+      index += 1;
     }
 
     bar.style.width = '100%';
-    text.textContent = `${done} of ${files.length} file(s) uploaded.`;
-    setTimeout(() => wrap.classList.add('hidden'), 1400);
+    text.textContent =
+      failures.length === 0
+        ? `${done} of ${files.length} file(s) uploaded.`
+        : `${done} of ${files.length} file(s) uploaded, ${failures.length} failed.`;
+    setTimeout(() => wrap.classList.add('hidden'), 1800);
+
     await loadFiles();
+    const me = await api('/api/me').catch(() => null);
+    if (me?.usage) state.usage = me.usage;
+    renderUsage();
   } finally {
     zone.removeAttribute('aria-busy');
     state.uploading = false;
+
+    if (state.uploadQueue.length > 0) {
+      const next = state.uploadQueue.splice(0);
+      uploadBatch(next);
+    }
   }
 }
 
@@ -736,8 +775,8 @@ function renderShareDialog() {
   $('#linkNone').classList.toggle('hidden', hasLink);
   $('#linkExists').classList.toggle('hidden', !hasLink);
   if (hasLink) {
-    $('#shareLinkInput').value =
-      entity.shareUrl || `${window.location.origin}/s/${entity.shareToken}`;
+    const base = state.admin.settings?.publicUrl || window.location.origin;
+    $('#shareLinkInput').value = entity.shareUrl || `${base}/s/${entity.shareToken}`;
   }
 
   const list = $('#shareUserList');
@@ -876,6 +915,11 @@ function renderAdmin() {
       <input type="number" id="adminDefaultQuotaInput" min="0" max="1000000" value="${settings.defaultQuotaMb === null ? '' : settings.defaultQuotaMb ?? state.admin.defaults.quotaMb}" class="settings-input" placeholder="server default" title="0 = unlimited, empty = server default" />
       <button id="adminSaveSettingsBtn" class="btn primary">Save settings</button>
     </div>
+    <div class="inline-form settings-form" style="margin-top:10px">
+      <label for="adminPublicUrlInput" style="font-size:0.82rem;color:var(--muted)">Public site URL (used in share links):</label>
+      <input type="url" id="adminPublicUrlInput" class="settings-input wide" value="${escapeAttr(settings.publicUrl || '')}" placeholder="https://your-domain.example" />
+      <span class="muted tiny">Leave empty to use the browser address.</span>
+    </div>
     <p id="adminSettingsError" class="error hidden" style="margin-top:8px;font-size:0.85rem"></p>
   `;
 
@@ -1003,16 +1047,120 @@ async function saveAdminSettings() {
     defaultQuotaMb = n;
   }
 
+  const publicUrl = document.getElementById('adminPublicUrlInput').value.trim();
+  if (publicUrl && !/^https?:\/\//i.test(publicUrl)) {
+    errorEl.textContent = 'Public site URL must start with https:// or http://.';
+    errorEl.classList.remove('hidden');
+    return;
+  }
+
   try {
     const data = await api('/api/admin/settings', {
       method: 'PATCH',
-      body: { maxFileMb, defaultQuotaMb },
+      body: { maxFileMb, defaultQuotaMb, publicUrl },
     });
     state.admin.settings = data;
     renderAdmin();
+    showAdminSiteStatus('Public site URL saved. New share links will use it.');
   } catch (err) {
     errorEl.textContent = err.message;
     errorEl.classList.remove('hidden');
+  }
+}
+
+function showAdminSiteStatus(message, isError = false) {
+  const status = $('#adminSiteStatus');
+  status.textContent = message;
+  status.classList.remove('hidden');
+  status.classList.toggle('error', isError);
+}
+
+async function updateSiteFromGithub() {
+  if (
+    !window.confirm(
+      'Replace the website files with the latest version from GitHub? Accounts, uploaded files and settings are kept.',
+    )
+  ) {
+    return;
+  }
+
+  const button = $('#adminGithubBtn');
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Updating…';
+  showAdminSiteStatus('Downloading the latest site files from GitHub…');
+
+  try {
+    const data = await api('/api/admin/site/github', { method: 'POST' });
+    showAdminSiteStatus(`${data.message} (${data.copied} file(s) installed.)`);
+    if (data.dependencyWarning) showAdminSiteStatus(data.dependencyWarning, true);
+    if (data.restarted) setTimeout(() => window.location.reload(), 2500);
+  } catch (err) {
+    showAdminSiteStatus(err.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function uploadSiteZip() {
+  const input = $('#adminSiteZip');
+  const file = input.files?.[0];
+  if (!file) {
+    showAdminSiteStatus('Choose a .zip file first.', true);
+    return;
+  }
+  if (!/\.zip$/i.test(file.name)) {
+    showAdminSiteStatus('Only .zip files can be used to update the site.', true);
+    return;
+  }
+  if (
+    !window.confirm(
+      'Replace the website files with this zip? Accounts, uploaded files and settings are kept.',
+    )
+  ) {
+    return;
+  }
+
+  const form = new FormData();
+  form.append('site', file, file.name);
+
+  const button = $('#adminSiteUploadBtn');
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Uploading…';
+  showAdminSiteStatus(`Installing ${file.name}…`);
+
+  try {
+    const data = await api('/api/admin/site/upload', { method: 'POST', body: form });
+    input.value = '';
+    showAdminSiteStatus(`${data.message} (${data.copied} file(s) installed.)`);
+    if (data.dependencyWarning) showAdminSiteStatus(data.dependencyWarning, true);
+    if (data.restarted) setTimeout(() => window.location.reload(), 2500);
+  } catch (err) {
+    showAdminSiteStatus(err.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function restartSite() {
+  if (!window.confirm('Restart the site now?')) return;
+  const button = $('#adminRestartBtn');
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Restarting…';
+
+  try {
+    const data = await api('/api/admin/site/restart', { method: 'POST' });
+    showAdminSiteStatus(data.message);
+    if (data.restarted) setTimeout(() => window.location.reload(), 2500);
+  } catch (err) {
+    showAdminSiteStatus(err.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
   }
 }
 
@@ -1102,6 +1250,9 @@ function wire() {
   previewDialog.addEventListener('close', () => $('#previewBody').replaceChildren());
 
   $('#adminRefreshBtn').addEventListener('click', loadAdmin);
+  $('#adminGithubBtn').addEventListener('click', updateSiteFromGithub);
+  $('#adminSiteUploadBtn').addEventListener('click', uploadSiteZip);
+  $('#adminRestartBtn').addEventListener('click', restartSite);
 
   const zone = $('#dropzone');
   const input = $('#fileInput');

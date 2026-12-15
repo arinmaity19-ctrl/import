@@ -1,10 +1,12 @@
 import express from 'express';
 import multer from 'multer';
 import cookieParser from 'cookie-parser';
+import AdmZip from 'adm-zip';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { Store } from './store.js';
@@ -20,11 +22,14 @@ import {
 } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 const MAX_QUOTA_MB = 1_000_000;
 const MAX_FILE_SETTING_MB = 1_000_000_000;
+const GITHUB_SITE_ZIP = 'https://github.com/arinmaity19-ctrl/import/archive/refs/heads/main.zip';
+const SITE_PROTECTED_NAMES = new Set(['data', 'node_modules', '.git', '.env']);
 
 const EXT_TYPES = {
   mp4: 'video/mp4',
@@ -138,12 +143,143 @@ function rateLimit({ windowMs, max }) {
   };
 }
 
+function isProtectedSiteName(name) {
+  const first = String(name).split(/[\\/]/)[0];
+  return SITE_PROTECTED_NAMES.has(first) || /\.zip$/i.test(name);
+}
+
+function safeZipEntryName(raw) {
+  const name = String(raw).replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!name || name.split('/').includes('..') || /^[A-Za-z]:/i.test(name)) {
+    throw new Error('The zip contains an unsafe file path.');
+  }
+  return name;
+}
+
+function siteRootPrefix(names) {
+  const set = new Set(names);
+  if (set.has('server.js') && set.has('package.json')) return '';
+
+  const tops = new Set(names.map((name) => name.split('/')[0]));
+  if (tops.size === 1) {
+    const prefix = `${[...tops][0]}/`;
+    if (set.has(`${prefix}server.js`) && set.has(`${prefix}package.json`)) return prefix;
+  }
+
+  throw new Error(
+    'The zip must contain server.js and package.json at its root, or inside one top-level folder.',
+  );
+}
+
+function shellQuote(value, platform) {
+  const text = String(value);
+  if (platform === 'win32') return `"${text.replace(/"/g, '""')}"`;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+async function installSiteZip(zip, { siteRoot, dataDir, installDeps = false }) {
+  const entries = zip
+    .getEntries()
+    .map((entry) => ({ entry, name: safeZipEntryName(entry.entryName) }))
+    .filter(({ entry }) => !entry.isDirectory);
+
+  if (entries.length === 0) throw new Error('The zip is empty.');
+  const prefix = siteRootPrefix(entries.map(({ name }) => name));
+
+  const staging = path.join(dataDir, `site-stage-${crypto.randomUUID()}`);
+  await fsp.mkdir(staging, { recursive: true });
+
+  try {
+    zip.extractAllTo(staging, true);
+    const sourceRoot = prefix ? path.join(staging, prefix.slice(0, -1)) : staging;
+
+    for (const required of ['server.js', 'package.json']) {
+      try {
+        await fsp.access(path.join(sourceRoot, required));
+      } catch {
+        throw new Error(`The zip is missing ${required}.`);
+      }
+    }
+
+    let oldPackage = '';
+    try {
+      oldPackage = await fsp.readFile(path.join(siteRoot, 'package.json'), 'utf8');
+    } catch {
+      /* a new install has no previous package file */
+    }
+
+    for (const name of await fsp.readdir(siteRoot)) {
+      if (isProtectedSiteName(name)) continue;
+      await fsp.rm(path.join(siteRoot, name), { recursive: true, force: true });
+    }
+
+    let copied = 0;
+    for (const name of await fsp.readdir(sourceRoot)) {
+      if (isProtectedSiteName(name)) continue;
+      await fsp.cp(path.join(sourceRoot, name), path.join(siteRoot, name), { recursive: true });
+      copied += 1;
+    }
+
+    let dependencyWarning = null;
+    if (installDeps) {
+      const newPackage = await fsp
+        .readFile(path.join(siteRoot, 'package.json'), 'utf8')
+        .catch(() => '');
+      if (newPackage && newPackage !== oldPackage) {
+        const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+        const result = spawnSync(npm, ['install', '--no-audit', '--no-fund'], {
+          cwd: siteRoot,
+          env: process.env,
+          encoding: 'utf8',
+          timeout: 180_000,
+          windowsHide: true,
+        });
+        if (result.error || result.status !== 0) {
+          dependencyWarning =
+            'The site files were installed, but dependencies changed and npm install failed. Run npm install manually before restarting.';
+        }
+      }
+    }
+
+    return { copied, dependencyWarning };
+  } finally {
+    await fsp.rm(staging, { recursive: true, force: true });
+  }
+}
+
+function scheduleSiteRestart(siteRoot) {
+  const args = [...process.execArgv, ...process.argv.slice(1)]
+    .map((arg) => shellQuote(arg, process.platform))
+    .join(' ');
+  const node = shellQuote(process.execPath, process.platform);
+  const command =
+    process.platform === 'win32'
+      ? `ping -n 2 127.0.0.1 >nul & cd /d ${shellQuote(siteRoot, 'win32')} & ${node} ${args}`
+      : `sleep 1; cd ${shellQuote(siteRoot, 'posix')} && exec ${node} ${args}`;
+
+  const child = spawn(
+    process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+    process.platform === 'win32' ? ['/d', '/c', command] : ['-c', command],
+    { detached: true, stdio: 'ignore', env: process.env, windowsHide: true },
+  );
+  child.once('error', () => {});
+  child.unref();
+  setTimeout(() => process.exit(0), 700);
+}
+
 export async function createApp(options = {}) {
   const isProd = (options.env || process.env.NODE_ENV) === 'production';
   const dataDir = options.dataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data');
+  const siteRoot = options.siteRoot ? path.resolve(options.siteRoot) : PROJECT_ROOT;
+  const allowSiteUpdate = options.allowSiteUpdate !== false;
+  const installDepsOnUpdate = options.installDepsOnUpdate !== false;
+  const allowRestart =
+    allowSiteUpdate && !process.env.DISABLE_SITE_RESTART && options.env !== 'test';
   const secret = options.secret || process.env.SESSION_SECRET;
 
   await fsp.mkdir(dataDir, { recursive: true });
+  const siteTempDir = path.join(dataDir, 'site-temp');
+  await fsp.mkdir(siteTempDir, { recursive: true });
 
   // Without SESSION_SECRET, generate one once and keep it in DATA_DIR so
   // restarts do not invalidate everyone's session. Production stays strict.
@@ -249,6 +385,21 @@ export async function createApp(options = {}) {
     return uploadCache.middleware;
   }
 
+  const siteUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, siteTempDir),
+      filename: (_req, _file, cb) => cb(null, `${crypto.randomUUID()}.zip`),
+    }),
+    limits: { fileSize: 1024 * 1024 * 1024, files: 1 },
+    fileFilter: (_req, file, cb) => {
+      const isZip =
+        path.extname(file.originalname || '').toLowerCase() === '.zip' ||
+        file.mimetype === 'application/zip' ||
+        file.mimetype === 'application/x-zip-compressed';
+      cb(isZip ? null : new Error('Please choose a .zip file.'), isZip);
+    },
+  });
+
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -349,7 +500,9 @@ export async function createApp(options = {}) {
   });
 
   function shareBase(req) {
-    const configured = process.env.PUBLIC_URL?.trim().replace(/\/+$/, '');
+    const configured = String(store.getSettings().publicUrl || process.env.PUBLIC_URL || '')
+      .trim()
+      .replace(/\/+$/, '');
     return configured || `${req.protocol}://${req.get('host')}`;
   }
 
@@ -1024,9 +1177,11 @@ export async function createApp(options = {}) {
   // --- admin settings --------------------------------------------------------
 
   app.get('/api/admin/settings', requireAuth, requireAdmin, (_req, res) => {
+    const settings = store.getSettings();
     res.json({
-      maxFileMb: store.getSettings().maxFileMb,
-      defaultQuotaMb: store.getSettings().defaultQuotaMb,
+      maxFileMb: settings.maxFileMb,
+      defaultQuotaMb: settings.defaultQuotaMb,
+      publicUrl: settings.publicUrl || process.env.PUBLIC_URL || '',
     });
   });
 
@@ -1060,14 +1215,120 @@ export async function createApp(options = {}) {
         }
       }
 
+      if (Object.prototype.hasOwnProperty.call(body, 'publicUrl')) {
+        const raw = String(body.publicUrl ?? '').trim().replace(/\/+$/, '');
+        if (raw && raw.length <= 500) {
+          try {
+            const url = new URL(raw);
+            if (!['http:', 'https:'].includes(url.protocol) || !url.host) throw new Error();
+            patch.publicUrl = raw;
+          } catch {
+            return res.status(400).json({
+              error: 'Public site URL must start with https:// or http://.',
+            });
+          }
+        } else if (raw.length > 500) {
+          return res.status(400).json({ error: 'Public site URL is too long.' });
+        } else {
+          patch.publicUrl = null;
+        }
+      }
+
       const settings = await store.updateSettings(patch);
       return res.json({
         maxFileMb: settings.maxFileMb,
         defaultQuotaMb: settings.defaultQuotaMb,
+        publicUrl: settings.publicUrl || process.env.PUBLIC_URL || '',
       });
     } catch (err) {
       return next(err);
     }
+  });
+
+  // --- site updates ---------------------------------------------------------
+
+  function restartAfterResponse(res) {
+    if (!allowRestart) return false;
+    res.once('finish', () => setTimeout(() => scheduleSiteRestart(siteRoot), 20));
+    return true;
+  }
+
+  async function githubSiteZip() {
+    const response = await fetch(GITHUB_SITE_ZIP, {
+      headers: { 'User-Agent': 'dropzone-lite-admin' },
+      redirect: 'follow',
+    });
+    if (!response.ok) throw new Error(`GitHub download failed (${response.status}).`);
+    return new AdmZip(Buffer.from(await response.arrayBuffer()));
+  }
+
+  app.post('/api/admin/site/upload', requireAuth, requireAdmin, (req, res, next) => {
+    if (!allowSiteUpdate) {
+      return res.status(403).json({ error: 'Site updates are disabled.' });
+    }
+
+    siteUpload.single('site')(req, res, async (err) => {
+      if (err) return next(err);
+      if (!req.file) return res.status(400).json({ error: 'Choose a .zip file first.' });
+
+      try {
+        const zip = new AdmZip(req.file.path);
+        const result = await installSiteZip(zip, {
+          siteRoot,
+          dataDir,
+          installDeps: installDepsOnUpdate,
+        });
+        await fsp.rm(req.file.path, { force: true }).catch(() => {});
+
+        const restarted = restartAfterResponse(res);
+        return res.json({
+          ok: true,
+          ...result,
+          restarted,
+          message: restarted
+            ? 'Site files installed. The site is restarting now.'
+            : 'Site files installed. Restart the site to apply backend changes.',
+        });
+      } catch (updateErr) {
+        await fsp.rm(req.file.path, { force: true }).catch(() => {});
+        return next(updateErr);
+      }
+    });
+  });
+
+  app.post('/api/admin/site/github', requireAuth, requireAdmin, async (_req, res, next) => {
+    if (!allowSiteUpdate) {
+      return res.status(403).json({ error: 'Site updates are disabled.' });
+    }
+
+    try {
+      const zip = await githubSiteZip();
+      const result = await installSiteZip(zip, {
+        siteRoot,
+        dataDir,
+        installDeps: installDepsOnUpdate,
+      });
+      const restarted = restartAfterResponse(res);
+      return res.json({
+        ok: true,
+        ...result,
+        restarted,
+        message: restarted
+          ? 'Site updated from GitHub. The site is restarting now.'
+          : 'Site updated from GitHub. Restart the site to apply backend changes.',
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/site/restart', requireAuth, requireAdmin, (_req, res) => {
+    const restarted = restartAfterResponse(res);
+    return res.json({
+      ok: true,
+      restarted,
+      message: restarted ? 'Restarting now.' : 'Restart is disabled in this environment.',
+    });
   });
 
   // --- share links ---------------------------------------------------------
@@ -1196,6 +1457,18 @@ export async function createApp(options = {}) {
   app.use((err, _req, res, _next) => {
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Invalid JSON body.' });
+    }
+    if (err?.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'The zip is larger than 1 GB.' });
+    }
+    if (err?.message === 'Please choose a .zip file.') {
+      return res.status(400).json({ error: err.message });
+    }
+    if (
+      typeof err?.message === 'string' &&
+      /zip|unsafe file path|server\.js|package\.json|GitHub download failed/i.test(err.message)
+    ) {
+      return res.status(400).json({ error: err.message });
     }
     console.error(err);
     return res.status(500).json({ error: 'Something went wrong.' });

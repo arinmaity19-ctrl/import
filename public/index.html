@@ -179,11 +179,37 @@
             <div>
               <h2>Admin</h2>
               <p class="muted small">
-                Manage accounts, upload permission and storage quotas. Quota 0 = unlimited.
+                Manage accounts, quotas, share links and site updates. Quota 0 = unlimited.
               </p>
             </div>
             <button id="adminRefreshBtn" class="btn ghost small" type="button">Refresh</button>
           </div>
+
+          <div class="admin-tools">
+            <div class="admin-tool">
+              <strong>Update from GitHub</strong>
+              <span class="muted tiny">Download the latest files from arinmaity19-ctrl/import.</span>
+              <button id="adminGithubBtn" class="btn primary small" type="button">
+                Update from GitHub
+              </button>
+            </div>
+            <div class="admin-tool">
+              <strong>Upload site zip</strong>
+              <span class="muted tiny">Replace the website files with the contents of a zip.</span>
+              <input id="adminSiteZip" type="file" accept=".zip,application/zip" />
+              <button id="adminSiteUploadBtn" class="btn ghost small" type="button">
+                Upload zip
+              </button>
+            </div>
+            <div class="admin-tool">
+              <strong>Restart site</strong>
+              <span class="muted tiny">Apply new backend files.</span>
+              <button id="adminRestartBtn" class="btn ghost small" type="button">
+                Restart now
+              </button>
+            </div>
+          </div>
+          <p id="adminSiteStatus" class="muted tiny hidden" role="status"></p>
 
           <div class="admin-wrap">
             <table class="files admin-table">

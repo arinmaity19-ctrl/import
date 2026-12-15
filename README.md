@@ -9,7 +9,7 @@ database to install.
 ## Features
 
 - Username/password accounts with scrypt password hashing
-- Signed, `HttpOnly`, `SameSite=Lax` session cookies (7 days)
+- Signed, `HttpOnly` session cookies (7 days; `SameSite=None` over HTTPS so embedded previews work)
 - Drag & drop uploads with progress, multiple files at once, 1 GB per-file limit and per-user quota
 - **Folders**: group files, rename, delete, move files in bulk
 - **Multi-select**: tick files to download them as one `.zip`, move or delete together
@@ -17,7 +17,8 @@ database to install.
 - Download and delete your own files; nobody else can see or touch them
 - **Share links** (`/s/<secret>`) for files *and* folders, revocable anytime
 - **Per-account sharing**: send a file or folder to another username; it appears in their “Shared with me” list
-- **Admin panel**: list users, set storage quota (0 = unlimited), allow/block uploads, grant admin, reset passwords, delete accounts
+- **Admin panel**: list users, set storage quota (0 = unlimited), allow/block uploads, grant admin, reset passwords, delete accounts, set the public share URL, and update the site from GitHub or a `.zip` file
+- If port 3000 is busy, the server automatically tries 3001, 3002, … (unless `PORT` was set)
 - Rate limiting on login/registration, CSRF origin check, security headers
 - Zero external services: metadata in `data/db.json`, files in `data/uploads/`
 - Dockerfile, Render blueprint, and GitHub Actions CI included
@@ -59,7 +60,7 @@ local testing but **not** for production — sessions reset on restart.
 | `ADMIN_USERNAME` | `admin`  | Admin account created on first start                            |
 | `ADMIN_PASSWORD` | random   | Admin password; if unset it is generated, logged and saved to `data/ADMIN_PASSWORD.txt` |
 | `NODE_ENV`       | —        | Set to `production` behind HTTPS (secure cookies, strict secret) |
-| `PUBLIC_URL`     | derived  | Optional base URL for generated share links, e.g. `https://my-pc.tailnet.ts.net` |
+| `PUBLIC_URL`     | derived  | Optional base URL for share links, e.g. `https://my-domain.example`. You can also set it in the admin panel. |
 
 On first start the app creates an admin account. If `ADMIN_PASSWORD` is not set, the password is
 printed in the server logs and written to `data/ADMIN_PASSWORD.txt` — read it, sign in, and change it
@@ -103,6 +104,11 @@ All endpoints are JSON except the upload/download routes.
 | `PATCH`  | `/api/admin/users/:id`    | admin | `{ quotaMb, canUpload, isAdmin }` |
 | `POST`   | `/api/admin/users/:id/password` | admin | `{ password }` → reset a password |
 | `DELETE` | `/api/admin/users/:id`    | admin | Delete an account and its files      |
+| `GET`    | `/api/admin/settings`     | admin | Current max file size, default quota and public URL |
+| `PATCH`  | `/api/admin/settings`     | admin | `{ maxFileMb, defaultQuotaMb, publicUrl }` |
+| `POST`   | `/api/admin/site/upload`  | admin | multipart field `site` with a `.zip` of the site |
+| `POST`   | `/api/admin/site/github`  | admin | Install the latest `arinmaity19-ctrl/import` files |
+| `POST`   | `/api/admin/site/restart` | admin | Restart the Node process             |
 | `GET`    | `/s/:token`               | ✓    | File share: redirects to sign-in, then downloads |
 | `GET`    | `/s/:token`               | ✓    | Folder share: browse page with previews          |
 
@@ -114,7 +120,26 @@ npm test
 
 The integration tests boot the real server on a random port with a temporary data directory and
 cover registration, login, uploads, downloads, deletion, cross-account isolation, share links,
-folders, folder sharing, Range requests, bulk zip and the admin API.
+public share URLs, folders, folder sharing, Range requests, bulk zip, the admin API and site-zip
+updates.
+
+## Update the site from the admin panel
+
+Sign in as the admin, open the **Admin** card, then choose one of these:
+
+1. **Update from GitHub** — downloads the latest files from
+   `https://github.com/arinmaity19-ctrl/import`.
+2. **Upload zip** — choose a `.zip` containing `server.js` and `package.json` at the root (or
+   inside one folder), then click **Upload zip**.
+3. Wait for the message that the files were installed. The site restarts automatically; if it
+   does not, click **Restart now**.
+
+Accounts, uploaded files, `.env`, `node_modules` and the `data/` folder are kept. Only the website
+files are replaced.
+
+If people open the site through a custom address such as a Cloudflare domain, put that full address
+(the `https://…` part) in **Public site URL** under **Global settings** and click **Save settings**.
+New share links will then use that address.
 
 ## Deploy
 
@@ -231,7 +256,7 @@ src/auth.js            scrypt hashing + signed session tokens
 src/store.js           JSON persistence for users/files/folders/shares
 src/zip.js             tiny dependency-free streaming zip writer
 public/                static frontend (HTML/CSS/JS, no build step)
-test/app.test.js       node:test integration tests (14)
+test/app.test.js       node:test integration tests (16)
 render.yaml            Render blueprint
 Dockerfile             container image
 start.bat / start.sh   one-command local / Codespaces launcher
@@ -242,7 +267,8 @@ start.bat / start.sh   one-command local / Codespaces launcher
 ## Security notes
 
 - Passwords are hashed with scrypt (N=16384) and compared in constant time.
-- Sessions are HMAC-SHA256 signed; cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` in production.
+- Sessions are HMAC-SHA256 signed; cookies are `HttpOnly`, with `SameSite=None; Secure` over HTTPS
+  (needed for embedded previews) and `SameSite=Lax` on local HTTP.
 - Uploaded bytes are stored under random UUID filenames, so user-supplied names never touch the filesystem path.
 - Ownership is checked on every file operation; other users get a 404.
 - Folder shares and per-account shares are checked on every read/download; recipients can never

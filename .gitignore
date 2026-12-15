@@ -9,3 +9,5 @@ Thumbs.db
 *.tmp
 *.zip
 coverage/
+# Old extracted copies confuse the test runner and are not part of the site.
+dropzone-lite/

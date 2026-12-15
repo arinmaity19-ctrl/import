@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import AdmZip from 'adm-zip';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { createApp } from '../src/app.js';
 let base;
 let server;
 let dataDir;
+let siteRoot;
 
 function cookieFrom(res) {
   const setCookies = res.headers.getSetCookie?.() ?? [];
@@ -46,8 +48,11 @@ async function register(username, password = 'password123') {
 
 test.before(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dropzone-test-'));
+  siteRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'dropzone-site-'));
   const app = await createApp({
     dataDir,
+    siteRoot,
+    installDepsOnUpdate: false,
     secret: 'test-secret',
     env: 'test',
     adminUsername: 'admin',
@@ -62,6 +67,7 @@ test.before(async () => {
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
   await fs.rm(dataDir, { recursive: true, force: true });
+  await fs.rm(siteRoot, { recursive: true, force: true });
 });
 
 test('register, session and logout', async () => {
@@ -535,4 +541,83 @@ test('admin can set quotas, toggle uploads and manage accounts', async () => {
 
   const after = await call('/api/files', { cookie: relogin.cookie });
   assert.equal(after.res.status, 401);
+});
+
+test('share links use the public URL saved by the admin', async () => {
+  const admin = await call('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin-test-password' },
+  });
+  assert.equal(admin.res.status, 200);
+
+  const saved = await call('/api/admin/settings', {
+    method: 'PATCH',
+    cookie: admin.cookie,
+    body: { publicUrl: 'https://files.example.com' },
+  });
+  assert.equal(saved.res.status, 200);
+  assert.equal(saved.data.publicUrl, 'https://files.example.com');
+
+  try {
+    const owner = await register('publicurl');
+    const form = new FormData();
+    form.append('file', new Blob(['public link']), 'public.txt');
+    const uploaded = await call('/api/files', { method: 'POST', cookie: owner.cookie, form });
+    const link = await call(`/api/files/${uploaded.data.file.id}/share/link`, {
+      method: 'POST',
+      cookie: owner.cookie,
+    });
+    assert.equal(link.res.status, 200);
+    assert.match(link.data.url, /^https:\/\/files\.example\.com\/s\/[A-Za-z0-9_-]+$/);
+  } finally {
+    await call('/api/admin/settings', {
+      method: 'PATCH',
+      cookie: admin.cookie,
+      body: { publicUrl: '' },
+    });
+  }
+});
+
+test('admin can install a site zip while keeping accounts and local data', async () => {
+  const admin = await call('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'admin-test-password' },
+  });
+  assert.equal(admin.res.status, 200);
+
+  await fs.mkdir(path.join(siteRoot, 'data'), { recursive: true });
+  await fs.writeFile(path.join(siteRoot, '.env'), 'keep me', 'utf8');
+  await fs.writeFile(path.join(siteRoot, 'data', 'local.txt'), 'keep me too', 'utf8');
+
+  const zip = new AdmZip();
+  zip.addFile('website-main/server.js', Buffer.from('new server'));
+  zip.addFile('website-main/package.json', Buffer.from('{"name":"website-main"}'));
+  zip.addFile('website-main/public/index.html', Buffer.from('<h1>new site</h1>'));
+  zip.addFile('website-main/data/db.json', Buffer.from('do not copy'));
+
+  const form = new FormData();
+  form.append(
+    'site',
+    new Blob([zip.toBuffer()], { type: 'application/zip' }),
+    'site.zip',
+  );
+
+  const installed = await call('/api/admin/site/upload', {
+    method: 'POST',
+    cookie: admin.cookie,
+    form,
+  });
+  assert.equal(installed.res.status, 200, JSON.stringify(installed.data));
+  assert.equal(installed.data.restarted, false);
+  assert.equal(await fs.readFile(path.join(siteRoot, 'server.js'), 'utf8'), 'new server');
+  assert.equal(
+    await fs.readFile(path.join(siteRoot, 'public', 'index.html'), 'utf8'),
+    '<h1>new site</h1>',
+  );
+  assert.equal(await fs.readFile(path.join(siteRoot, '.env'), 'utf8'), 'keep me');
+  assert.equal(await fs.readFile(path.join(siteRoot, 'data', 'local.txt'), 'utf8'), 'keep me too');
+  assert.equal(await fs.stat(path.join(siteRoot, 'data', 'db.json')).catch(() => null), null);
+
+  const me = await call('/api/me', { cookie: admin.cookie });
+  assert.equal(me.data.user.username, 'admin');
 });
